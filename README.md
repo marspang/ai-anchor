@@ -3,7 +3,7 @@
 <h3 align="center">让 Claude 只认得一条路<br>不管你在家、在公司还是在高铁上，它看到的永远是同一个住宅 IP</h3>
 
 <p align="center">
-<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.0.0-f1c40f?style=for-the-badge" alt="版本"></a>
+<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.0.1-f1c40f?style=for-the-badge" alt="版本"></a>
 <a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E5%BD%A2%E5%BC%8F-Agent%20Skill-2f81f7?style=for-the-badge" alt="形式"></a>
 <img src="https://img.shields.io/badge/%E5%86%85%E6%A0%B8-OpenClash%20%C2%B7%20mihomo-fe7d37?style=for-the-badge" alt="内核">
 <img src="https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-%E9%98%B2%E6%AD%A2%E5%9B%A0%E7%BD%91%E7%BB%9C%E9%97%AE%E9%A2%98%E5%AF%BC%E8%87%B4%E7%9A%84%E5%B0%81%E5%8F%B7-e35d6a?style=for-the-badge" alt="目标">
@@ -541,6 +541,17 @@ ai-anchor/
 **A：** 不是。全局会连带国内服务和 Adobe / Office 一起绕出去，体验变差还多绕一跳；真正的收益和「准全局」一样。用 `MATCH` 兜底等效全局，但保留了直连。
 
 还有一类更实际的原因：有些本地软件会拿出口 IP 判断授权状态，一旦发现请求来自境外地址，就可能要求重新验证授权、或者干脆拒绝启动。这类软件留在直连清单里，能省掉一堆莫名其妙的麻烦——所以「直连」不是顺手做的事，是刻意留的口子。
+
+**Q：能上网，但网页转圈好几秒、上传特别慢，是节点的问题吗？**
+
+**A：** 多数时候不是节点，是 PPPoE 的 MTU 黑洞。特征是：TCP 连得很快，TLS 握手却要 5～13 秒，换节点无效，连国内直连站点也一样慢。排查：
+
+```sh
+uci get network.wan.proto                       # pppoe？
+iptables -t mangle -S 2>/dev/null | grep -i tcpmss   # 空 = 没钳制
+```
+
+确认后跑 `scripts/mss-clamp.sh`，再写进 `/etc/rc.local` 和 OpenClash 的自定义防火墙脚本。修好后同为国内域名的 TLS 握手会从 8 秒降到 0.2 秒以内。这个改动同样作用于 Claude 的 TCP 流量，是正向收益。
 
 **Q：为什么不能用 fallback / url-test 组？**
 

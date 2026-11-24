@@ -1,6 +1,6 @@
 ---
 name: ai-anchor
-version: 2.0.0
+version: 2.0.1
 description: AI 锚定（ai-anchor）——在 OpenWrt（ImmortalWrt / iStoreOS / LibWrt 等）+ OpenClash 路由器上，把 AI 流量固定到一个静态住宅 IP、国内与 Adobe/Office 直连的完整配置技能。覆盖订阅节点与「服务器:端口:账号:密码」两种线路接入、TUN/fake-ip、规则注入、DNS 防泄漏、Claude 防封清单，以及用 ip.net.coffee/claude 做整链路体检。当用户提到 OpenClash、住宅 IP、AI 走代理、AI 锚定、Claude 防封、给路由器配代理、AI 分流时使用。
 ---
 
@@ -413,6 +413,47 @@ office.com, office365.com, microsoft.com, microsoftonline.com, live.com, outlook
 - 不会（一个人住、只有一台设备用 Claude）→ 跳过，不要加任何限制
 - 会 → 只隔离 Claude，Gemini / GPT / Office 一律不动
   做法见 `references/guard-design.md` 第八节：静态 DHCP 绑定 MAC → 固定 IP，白名单设备走 `🤖 AI住宅IP`，其余设备的 `claude.ai` / `anthropic.com` 走 `REJECT`
+
+## 排障：HTTPS 握手慢 / 上传卡住（PPPoE MTU 黑洞）
+
+**什么时候查这一条**：TCP 能连上、但网页转圈，上传到抖音/B站创作者中心极慢，换节点也没用，连国内直连站点一样慢。
+
+**诊断（三行就能确认）**
+
+```sh
+uci get network.wan.proto                       # 输出 pppoe 就要留意
+cat /sys/class/net/pppoe-wan/mtu                # 1492
+iptables -t mangle -S 2>/dev/null | grep -i tcpmss   # 空 = 没有钳制
+```
+
+再用握手耗时确认：
+
+```sh
+for h in www.baidu.com tos-d-x-hl.douyin.com; do
+  echo -n "$h: "
+  curl -o /dev/null -s -w "conn=%{time_connect}s tls=%{time_appconnect}s\n" --max-time 15 "https://$h/"
+done
+```
+
+`conn` 几毫秒、`tls` 5～13 秒，就是典型的大包被丢 + TCP 退避重传。原因是 PPPoE 的 MTU 只有 1492，而 TLS 证书、上传数据块都是大包，路径上没有 MSS 钳制就会静默丢弃；OpenClash 的 TUN 默认 MTU 是 9000，更容易触发。
+
+**修复**
+
+```sh
+sh scripts/mss-clamp.sh          # 自动找 pppoe 接口并双向钳制
+```
+
+持久化两处（否则重启或 OpenClash 重启后会丢）：
+
+```sh
+# 1) 开机
+sed -i "s#^exit 0#/etc/mss-clamp.sh\nexit 0#" /etc/rc.local
+
+# 2) OpenClash 启动时补回
+echo "/etc/mss-clamp.sh" >> /etc/openclash/custom/openclash_custom_firewall_rules.sh
+```
+
+修好后同一批域名 TLS 应在 0.2 秒内。这个改动作用于所有 TCP，包括走代理的 Claude 流量——是正向影响，修复前 Claude 的 TLS 握手同样要卡好几秒。
 
 ## 禁止事项
 
