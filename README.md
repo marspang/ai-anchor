@@ -1,12 +1,16 @@
 <h1 align="center">ai-anchor</h1>
 
-<h3 align="center">给 AI 流量打一个钉子：把出口 IP 固定成同一个静态住宅地址<br>国内与 Adobe / Office 照常直连，Claude 只认这一个出口</h3>
+<h3 align="center">让 Claude 只认得一条路<br>不管你在家、在公司还是在高铁上，它看到的永远是同一个住宅 IP</h3>
 
 <p align="center">
-<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v1.2.3-f1c40f?style=for-the-badge" alt="版本"></a>
+<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.0.0-f1c40f?style=for-the-badge" alt="版本"></a>
 <a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E5%BD%A2%E5%BC%8F-Agent%20Skill-2f81f7?style=for-the-badge" alt="形式"></a>
 <img src="https://img.shields.io/badge/%E5%86%85%E6%A0%B8-OpenClash%20%C2%B7%20mihomo-fe7d37?style=for-the-badge" alt="内核">
 <img src="https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-%E9%98%B2%E6%AD%A2%E5%9B%A0%E7%BD%91%E7%BB%9C%E9%97%AE%E9%A2%98%E5%AF%BC%E8%87%B4%E7%9A%84%E5%B0%81%E5%8F%B7-e35d6a?style=for-the-badge" alt="目标">
+</p>
+
+<p align="center">
+<img src="docs/hero.png" alt="一台软路由把 Claude 的流量送上固定线路，其余流量照常直连" width="820">
 </p>
 
 `ai-anchor` 是一个给 **AI Agent 用的技能包**（Skill），不是脚本合集。丢给 TRAE / Qoder / Qwen Code / WorkBuddy / Claude Code 这类能执行命令的 Agent，它会自己登路由器、认固件、看现有配置、改 OpenClash，再把 AI 出口钉死在一个静态住宅 IP 上。
@@ -17,7 +21,7 @@
 
 - [它到底在钉什么](#它到底在钉什么) · [支持的设备与实测情况](#支持的设备与实测情况)
 - [快速开始](#快速开始) · [主路由还是旁路由](#主路由还是旁路由) · [两种线路怎么接](#两种线路怎么接)
-- [三层防封组合](#三层防封组合) · [它治不了什么](#它治不了什么)
+- [三层防封组合](#三层防封组合) · [加固三件套](#加固三件套v200) · [它治不了什么](#它治不了什么)
 - [出口守护脚本](#出口守护脚本) · [本机风险体检](#本机风险体检)
 - [给最终用户的使用说明](#给最终用户的使用说明)
 - [人不在家怎么办](#人不在家怎么办多地点)
@@ -193,7 +197,28 @@ curl -s "http://ip-api.com/json/出口IP?fields=country,city,isp,as,proxy,hostin
 | **浏览器层** | 时区 / 语言跟随出口 IP，拦 WebRTC、DNS、QUIC 泄漏 | 浏览器扩展（如 noleaker） | ⚪ 需手动装 |
 | **系统层** | 出口 ≠ 锚定 IP 时杀进程 + 阻断域名 | 本仓库 `scripts/` | ✅ 已实测（macOS / Windows 11） |
 
-配套的 16 条防封清单在 `SKILL.md` 里逐条打勾，包含「会话期间不切节点」「同账号不多设备多 IP 同时在线」「支付 / 邮箱地区与 IP 一致」这类非技术项——**很多封号不是配置问题，是行为问题**。
+配套的 20 条防封清单在 `SKILL.md` 里逐条打勾，包含「会话期间不切节点」「同账号不多设备多 IP 同时在线」「支付 / 邮箱地区与 IP 一致」这类非技术项——**很多封号不是配置问题，是行为问题**。
+
+---
+
+## 加固三件套（v2.0.0）
+
+配置正确还不够，还要保证「配错了也不会出事」。这三项是 v2.0.0 新增，从「体检」升级为「阻断」。
+
+**1. 门禁 fail-closed（路由器）**
+内核、TUN、DNS、出口四项检查，任一不通过就把 AI 域名解析到黑洞，而不是让流量悄悄回落直连。用 `scripts/ai-anchor-gate.sh`，cron 每 2 分钟跑一次，恢复后自动解除。
+
+**2. UDP 默认拒绝（路由器）**
+`udp: true` 只是允许，不代表服务端真的转发。默认加 `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT` 把 QUIC 打回 TCP；只有实测 UDP 出口等于住宅 IP 后才放开。
+
+**3. 时区自动纠偏（本机）**
+系统会按定位把时区改回去，人工设一次不够。`scripts/claude-timezone-sync.sh` 按出口 IP 反查时区并写回系统，同时关闭「自动设置时区」。
+
+实测结果（住宅 IP + TUN + 门禁全部生效）：
+
+<p align="center">
+<img src="docs/proof-ip-check.png" alt="ip.net.coffee/claude 实测：信任分 100，DNS 与 WebRTC 均未泄露" width="720">
+</p>
 
 ---
 
@@ -460,11 +485,14 @@ curl -s https://claude.ai/cdn-cgi/trace | grep ip=     # 必须是家里那个�
 
 ```
 ai-anchor/
-├── SKILL.md                       技能主文件：适用场景 / 输入 / A-F 执行流程 / 域名清单 / 16 条防封清单 / 交付要求
+├── SKILL.md                       技能主文件：适用场景 / 输入 / A-F 执行流程 / 域名清单 / 20 条防封清单 / 加固三件套 / 交付要求
 ├── README.md                      本文件
 ├── LICENSE                        MIT
 ├── docs/
-│   └── topology.svg               拓扑图：设备 → 软路由分流 → 三个去向 → 出口守护
+│   ├── topology.svg               拓扑图：设备 → 软路由分流 → 三个去向 → 出口守护
+│   ├── hero.png                   README 主视觉：路由器把 Claude 送上固定线路
+│   ├── hero-social.png            方形分享图
+│   └── proof-ip-check.png         ip.net.coffee/claude 实测截图（信任分 100）
 ├── references/
 │   ├── claude-usage.md            给最终用户的 9 条使用说明
 │   ├── network-isolation.md       三平台网络隔离命令（忘 WiFi / 关网卡 / 外出处理）
@@ -472,7 +500,9 @@ ai-anchor/
 └── scripts/
     ├── claude-guard.sh            macOS / Linux 出口守护（launchd / systemd）+ 启动前闸门
     ├── claude-guard.ps1           Windows 出口守护（schtasks）
-    └── claude-risk-audit.sh       本机封号风险体检（只读，6 项）
+    ├── claude-risk-audit.sh       本机封号风险体检（只读，6 项）
+    ├── ai-anchor-gate.sh          路由器门禁：四项检查失败即把 AI 域名解析到黑洞
+    └── claude-timezone-sync.sh    按出口 IP 自动校正系统时区
 ```
 
 ---

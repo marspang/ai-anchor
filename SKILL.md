@@ -1,5 +1,6 @@
 ---
 name: ai-anchor
+version: 2.0.0
 description: AI 锚定（ai-anchor）——在 OpenWrt（ImmortalWrt / iStoreOS / LibWrt 等）+ OpenClash 路由器上，把 AI 流量固定到一个静态住宅 IP、国内与 Adobe/Office 直连的完整配置技能。覆盖订阅节点与「服务器:端口:账号:密码」两种线路接入、TUN/fake-ip、规则注入、DNS 防泄漏、Claude 防封清单，以及用 ip.net.coffee/claude 做整链路体检。当用户提到 OpenClash、住宅 IP、AI 走代理、AI 锚定、Claude 防封、给路由器配代理、AI 分流时使用。
 ---
 
@@ -122,6 +123,59 @@ curl -s --max-time 8 -o /dev/null -w '%{http_code}\n' https://claude.ai/login
 - 这条只管“走旁路由的流量”；手动指向模式里没改网关的设备不经过规则，管不到。
 - 手机 / 平板在同一个 WiFi 下同样会被这条规则挡住，这正是想要的效果。
 
+## 加固三件套（v2.0.0）
+
+这三项是把「配置正确」升级成「错了也不会出事」。前两项在路由器上，第三项在用户机器上。
+
+### 1. 启动门禁（fail-closed，默认做）
+
+只体检不阻断，等于把安全性交给用户的自律。门禁的做法是：**关键条件不满足时，主动让 AI 域名解析到黑洞**，而不是让流量悄悄回落到真实 IP。
+
+四个必须同时通过的检查：
+
+| 检查 | 命令 | 不通过的含义 |
+| --- | --- | --- |
+| 内核在跑 | `pgrep -f '/etc/openclash/clash'` | 代理没起来，流量会直连 |
+| TUN 存在 | `ip link show utun \|\| ip link show Meta` | 只有 REDIRECT 或没接管，UDP 会绕过 |
+| DNS 劫持在听 | `ss -lnup \| grep 7874` | 终端可能拿到真实 DNS |
+| 出口等于锚定 IP | `curl -s --max-time 8 https://ipinfo.io/ip` | 线路被换、节点掉线 |
+
+任一项失败：往 dnsmasq 写 `address=/claude.ai/0.0.0.0` 一类的黑洞条目并重启 dnsmasq，恢复后自动删除。用 `scripts/ai-anchor-gate.sh`：
+
+```bash
+# 部署到路由器（cron 每 2 分钟跑一次）
+scp scripts/ai-anchor-gate.sh root@192.168.31.88:/usr/bin/
+ssh root@192.168.31.88 'chmod +x /usr/bin/ai-anchor-gate.sh && /usr/bin/ai-anchor-gate.sh --check'
+ssh root@192.168.31.88 '/usr/bin/ai-anchor-gate.sh --install   # 写入 cron'
+```
+
+`--check` 只报告，`--install` 才写 cron；`--uninstall` 删除 cron 与黑洞条目。EXPECT_IP 写在脚本同目录的 `ai-anchor-gate.conf`。
+
+### 2. UDP 默认拒绝（默认做）
+
+节点是否真的转发 UDP，`udp: true` 说了不算，服务端说了算。所以默认策略反过来：**先拒绝，再按实测放行**。
+
+- 无论节点类型，规则里都加一条：`AND,((NETWORK,UDP),(DST-PORT,443)),REJECT`，把 QUIC 强制打回 TCP
+- 只有实测确认 UDP 能出住宅 IP 后（`ip.net.coffee/claude` 的 WebRTC 项显示 UDP 出口 = 住宅 IP），才删掉这条，放开 QUIC
+- 其余 UDP（DNS 53、NTP 123、Tailscale 41641）保持直连，不要一并拒绝
+
+判断标准很直接：**WebRTC 显示 UDP 出口 ≠ 住宅 IP，就保留 REJECT**。宁可少一个 QUIC，也不要多一个真实 IP。
+
+### 3. 时区与语言跟随出口（默认做）
+
+时区对不上是权重很高的风控信号，而且系统会**自己改回去**（按位置自动设置）。人工设一次不够，要能自动纠偏：
+
+```bash
+# 本机执行：按出口 IP 反查时区，写系统时区，关掉自动设置
+scripts/claude-timezone-sync.sh --apply
+scripts/claude-timezone-sync.sh --check    # 不一致返回 1
+```
+
+- 出口国家 → 时区映射内置（US 取 `America/Los_Angeles`、JP 取 `Asia/Tokyo`、SG 取 `Asia/Singapore` 等），城市级再细分
+- macOS 同时 `sudo systemsetup -settimezone` 与 `defaults write ... AppleICUForce24HourTime`，并把「自动设置时区」置 0
+- 浏览器语言仍需人工：Safari「首选语言」把 `English` 放第一位；Chrome 在 `chrome://settings/languages` 调整
+- 建议把 `--check` 接进出口守护的同一套 launchd / cron，出口变化后 5 分钟内自动同步
+
 ## 执行流程
 
 ### A. 先采集，不要直接改
@@ -187,6 +241,7 @@ curl -s --max-time 8 -o /dev/null -w '%{http_code}\n' https://claude.ai/login
 5. Microsoft Office/365 域名 → `DIRECT`
 6. `GEOSITE,cn` / `GEOIP,CN` → `DIRECT`
 7. `MATCH → 🤖 AI住宅IP`（兜底走住宅 IP，等效“全局”但保留国内直连；漏配的子域、冷门 CDN、桌面客户端都不会直连暴露真实 IP）
+8. `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT`（放在兜底之前；QUIC 默认拒绝，实测 UDP 出口 = 住宅 IP 后再删）
 
 ### E. DNS
 - fake-ip 模式，`fake-ip-filter` 放行局域网与 `*.lan`
@@ -252,6 +307,10 @@ office.com, office365.com, microsoft.com, microsoftonline.com, live.com, outlook
 14. 整链路体检：用 `https://ip.net.coffee/claude/` 实测。
 15. 浏览器层：用 noleaker（时区/语言跟随出口，拦 WebRTC、DNS、QUIC 泄漏）。
 16. 系统层：出口守护，出口 ≠ 锚定 IP 时杀 Claude 进程 + 阻断，见 `references/guard-design.md`。
+17. 失败即断开：门禁四项任一不通过，AI 域名解析到黑洞，不允许回落直连（`scripts/ai-anchor-gate.sh`）。
+18. UDP 默认拒绝：QUIC 先 `REJECT`，实测 UDP 出口等于住宅 IP 后才放开。
+19. 时区自动纠偏：出口变化后自动把系统时区改回 IP 归属地，不依赖人工（`scripts/claude-timezone-sync.sh`）。
+20. 边界声明：以上只降低概率，不承诺账号一定不被限制；交付时如实告知。
 
 ## 自测（必须真跑，贴输出）
 
@@ -299,6 +358,9 @@ office.com, office365.com, microsoft.com, microsoftonline.com, live.com, outlook
 | 12 | 体检截图 | `ip.net.coffee/claude` 的实测截图，不接受「应该仍是全绿」 |
 | 13 | IP 是否干净 | 独享住宅段（非共享池）；scamalytics / ipqualityscore 无高风险或滥用标记；rDNS 指向住宅 ISP |
 | 14 | 本机体检 | 在用户机器上跑 `scripts/claude-risk-audit.sh`，FAIL 项清零，或逐条说明为什么不影响 |
+| 15 | 门禁 fail-closed | 故意停掉 OpenClash，AI 域名在 2 分钟内解析到 0.0.0.0；恢复后自动解除。只报告不阻断不算通过 |
+| 16 | UDP 默认拒绝 | `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT` 在规则里；WebRTC 项显示 UDP 出口 = 住宅 IP 才允许删除 |
+| 17 | 时区自动纠偏 | `scripts/claude-timezone-sync.sh --check` 返回 0；把 `EXPECT_TZ` 改错时返回 1 |
 
 ### 交付报告的红线
 
