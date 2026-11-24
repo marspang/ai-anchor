@@ -440,7 +440,14 @@ done
 **修复**
 
 ```sh
-sh scripts/mss-clamp.sh          # 自动找 pppoe 接口并双向钳制
+sh scripts/mss-clamp.sh          # 自动找 pppoe 接口，转发 + 本地出站都钳制
+```
+
+**注意别只钳 FORWARD**：代理内核（mihomo）连节点是自己发起的 TCP，走 `OUTPUT` 链。只钳转发会得到「直连正常、走代理忽快忽慢」的半好状态，上传尤其明显（传到 90% 卡住）。脚本已经两处都补，验证：
+
+```sh
+nft list chain ip mangle OUTPUT | grep maxseg      # 本地出站
+nft list chain ip mangle FORWARD | grep maxseg     # 转发
 ```
 
 持久化两处（否则重启或 OpenClash 重启后会丢）：

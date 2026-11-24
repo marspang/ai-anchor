@@ -22,8 +22,19 @@ done
 
 if iptables -t mangle -C FORWARD -o "$IFACE" -p tcp --tcp-flags SYN,RST SYN \
      -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
-  echo "[OK] 已钳制 MSS（$IFACE 双向）"
+  echo "[OK] 已钳制转发流量（$IFACE 双向）"
 else
-  echo "[FAIL] 钳制失败，请确认 iptables 可用"
+  echo "[FAIL] 转发规则钳制失败，请确认 iptables 可用"
   exit 1
+fi
+
+# 代理内核（mihomo / clash）出站是本地发起，走 OUTPUT 而不是 FORWARD，
+# 漏掉这一条会让走代理的流量继续翻车：握手能通，传大包时丢、速度忽快忽慢。
+if nft list chain ip mangle OUTPUT 2>/dev/null | grep -q maxseg; then
+  echo "[OK] 本地出站已钳制"
+elif nft add rule ip mangle OUTPUT tcp flags \& \(syn\|rst\) == syn \
+       tcp option maxseg size set rt mtu 2>/dev/null; then
+  echo "[OK] 已补上本地出站钳制（OUTPUT）"
+else
+  echo "[WARN] 本地出站钳制失败，走代理的流量可能仍然不稳"
 fi
