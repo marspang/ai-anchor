@@ -1,6 +1,6 @@
 ---
 name: ai-anchor
-version: 2.0.1
+version: 2.1.0
 description: AI 锚定（ai-anchor）——在 OpenWrt（ImmortalWrt / iStoreOS / LibWrt 等）+ OpenClash 路由器上，把 AI 流量固定到一个静态住宅 IP、国内与 Adobe/Office 直连的完整配置技能。覆盖订阅节点与「服务器:端口:账号:密码」两种线路接入、TUN/fake-ip、规则注入、DNS 防泄漏、Claude 防封清单，以及用 ip.net.coffee/claude 做整链路体检。当用户提到 OpenClash、住宅 IP、AI 走代理、AI 锚定、Claude 防封、给路由器配代理、AI 分流时使用。
 ---
 
@@ -192,6 +192,8 @@ scripts/claude-timezone-sync.sh --check    # 不一致返回 1
 - `ipv6: false`（防 IPv6 绕过代理裸奔）
   - 旁路由额外一步：本机 `ipv6: false` 只关掉自己。客户端仍可能从上游 RA 拿到全局 IPv6 直连，用 `curl -6 https://claude.ai/cdn-cgi/trace` 在客户端实测；能返回地址就说明 IPv6 仍在绕过代理，必须到上游关 RA，或在客户端禁用 IPv6
 - `enable_custom_clash_rules=1`
+- `router_self_proxy=0`（v2.1.0 必查）：打开时路由器/旁路由会把自己发出的流量再过一次代理，表现为「内网设备正常，路由器自己 curl 出来是机房 IP」，排查时会被误判成规则没生效
+- SQM 只做上传整形：下载侧填 `0`，两边都开会走 ifb，反而把延迟放大，Claude 首字响应变慢
 - 节点协议优先 vless / vmess 且服务端支持 UDP 转发；不要用 SS / Trojan / Hysteria 顶替（部分实现不转发 UDP，QUIC 会直连暴露真实 IP）
 - 打开 TUN 接管 TCP + UDP；「全局模式」开关保持关闭，用兜底规则实现等效全局
 - TUN stack 选 gvisor 或 system，开 DNS 劫持；TUN 与系统代理不同时启用
@@ -249,8 +251,22 @@ scripts/claude-timezone-sync.sh --check    # 不一致返回 1
   - `geosite:cn` → `223.5.5.5, 119.29.29.29`
   - `geosite:geolocation-!cn` → `https://1.1.1.1/dns-query`
   - AI 域名 → `https://1.1.1.1/dns-query`（强制代理解析，防 DNS 泄露）
+- `proxy-server-nameserver` 单独配置，**必须用 DoH，不能写 UDP 53**（v2.1.0 硬要求）：
+
+  ```yaml
+  proxy-server-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://doh.pub/dns-query
+  ```
+
+  原因：OpenClash 的 Dnsmasq DNS 重定向会把内核自己发往 53 端口的查询一起劫持。写成 `223.5.5.5` 这类 UDP 形式时，节点域名会被解析成 fake-ip（`198.18.x.x`），内核拿着假地址去连节点，表现为**全部节点 `context deadline exceeded`、但路由器本身能上网**。这一步不显眼，却是「节点全红」最常见的原因。
+- 验证节点解析：`netstat -tn | grep :<节点端口>`，对端必须是真实公网 IP；出现 `198.18.` 就是被 fake-ip 劫持
+- fake-ip 生效期间，路由器上 `nslookup` / `dig` 查任何域名都只会返回 `198.18.x.x`，**不能用它判断 DNS 是否正常**。要查真实解析走 DoH：
+
+  ```sh
+  curl -s -H 'accept: application/dns-json' 'https://223.5.5.5/resolve?name=example.com&type=A'
+  ```
 - 关闭“绕过中国大陆 IP”引起的劫持冲突
-- `proxy-server-nameserver` 单独配置，用于解析节点域名（否则节点解析失败会整组掉线）
 
 ### F. 内网设备生效
 - DHCP 下发 DNS 必须指向路由器自身，不能下发 223.5.5.5，否则终端解析真实 IP 直连，规则形同虚设
@@ -311,6 +327,9 @@ office.com, office365.com, microsoft.com, microsoftonline.com, live.com, outlook
 18. UDP 默认拒绝：QUIC 先 `REJECT`，实测 UDP 出口等于住宅 IP 后才放开。
 19. 时区自动纠偏：出口变化后自动把系统时区改回 IP 归属地，不依赖人工（`scripts/claude-timezone-sync.sh`）。
 20. 边界声明：以上只降低概率，不承诺账号一定不被限制；交付时如实告知。
+21. 节点解析走 DoH：`proxy-server-nameserver` 为 `https://`，`netstat` 看节点端口对端不是 `198.18.x.x`。
+22. 出口节点三件套：控制台已批准 + key expiry 已关 + 客户端 `ipinfo.io/ip` 等于住宅 IP。
+23. 换环境重测：设备换网络或寄给异地用户后，在新网络里重跑一次完整体检，不沿用旧结果。
 
 ## 自测（必须真跑，贴输出）
 
@@ -413,6 +432,135 @@ office.com, office365.com, microsoft.com, microsoftonline.com, live.com, outlook
 - 不会（一个人住、只有一台设备用 Claude）→ 跳过，不要加任何限制
 - 会 → 只隔离 Claude，Gemini / GPT / Office 一律不动
   做法见 `references/guard-design.md` 第八节：静态 DHCP 绑定 MAC → 固定 IP，白名单设备走 `🤖 AI住宅IP`，其余设备的 `claude.ai` / `anthropic.com` 走 `REJECT`
+
+## Tailscale 出口节点（异地设备借道同一个出口）
+
+场景：路由器放在 A 地（挂着住宅线路），人带着笔记本 / 手机在 B 地。让 B 地的设备把流量送回 A 地的路由器，再走同一条住宅线路出去——Claude 看到的永远是同一个 IP。
+
+### 1. 路由器侧
+
+```sh
+tailscale up --advertise-exit-node --accept-routes=false
+tailscale status | head -3        # 记下本机 100.x 地址
+```
+
+防火墙必须给 `tailscale0` 单开一个 zone（以 OpenWrt 的 `/etc/config/firewall` 为例）：device = `tailscale0`，`input` / `forward` / `output` 均 `ACCEPT`，`masq=1`，forwarding 补 `tailscale→wan`、`tailscale→lan`、`lan→tailscale`，然后 `/etc/init.d/firewall restart`。
+
+- `masq=1` 不能省：出口节点收到的是 `100.x` 源地址，不做 SNAT 出去没人认。Tailscale 自带 `ts-postrouting` 会补 SNAT，但 OpenWrt 上常被自己的防火墙规则覆盖，`masq=1` 是兜底。
+- `100.64.0.0/10` 必须直连，不能被 OpenClash 抓进 TUN；否则「回程流量又进一层代理」，表现为连得上但没网。
+- 出口节点流量落地后按常规规则分流：AI 域名 → 住宅节点，国内 → DIRECT。**不需要为 Tailscale 单独写规则**，只要保证 CGNAT 段直连。
+
+### 2. 控制台（只做一半等于没做）
+
+登录 Tailscale 管理后台 → Machines → 找到这台路由器 → `...` → **Edit route settings** → 勾选 **Use as exit node** → Save。
+
+- 未批准时 `tailscale status` 里这台机器是 `ExitNodeOption=false`，客户端 `--exit-node=` 会直接报错。
+- 同一页面把 **Disable key expiry** 打开，否则 180 天后设备自动下线，人不在现场只能干瞪眼。
+- 设备要交给别人用：用 **Users → Invite** 发邀请，让对方用自己的账号登录；只想共享这一台机器用 **Share**，不要交主账号密码。
+
+### 3. 客户端（使用者那台电脑）
+
+```sh
+tailscale up --exit-node=<路由器主机名或100.x> --exit-node-allow-lan-access
+curl -s --max-time 10 https://ipinfo.io/ip        # 必须等于住宅 IP
+```
+
+- `--exit-node-allow-lan-access`：不加的话，连 A 地局域网里的打印机 / NAS 也会被绕出去。
+- GUI 客户端：菜单栏 / 托盘 → Exit nodes → 选那台路由器，效果相同。
+- 选完后**所有流量**都会绕回 A 地，国内网站会多一跳；这是预期的，分流由 A 地路由器负责。
+- 外出前先确认 `ipinfo.io/ip` 已经是住宅 IP，出口没变不要开 Claude。
+
+### 4. 常见故障
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 选了出口节点，`ipinfo` 还是本地 IP | 控制台没批准 exit node | Edit route settings 勾选 |
+| 连上但完全没网 | `100.64.0.0/10` 被 TUN 抓走 / zone 没 masq | 加直连、zone 开 masq |
+| 能上网但 Claude 打不开 | 落地流量没进 OpenClash 分流 | 看 OpenClash 日志是否命中 `🤖 AI住宅IP` |
+| 出口是 A 地宽带 IP，不是住宅 IP | 规则未命中 / `router_self_proxy=1` | 查日志与内核出站设置 |
+| 用几天后自动掉线 | key expiry 没关 | 控制台 Disable key expiry |
+
+## 新设备部署（iStoreOS / GL-MT3000 等 OpenWrt 21.02）
+
+从裸机到能跑本方案，有三处必踩的坑，按顺序处理能省一半时间。
+
+### 1. 软件源：CERNET 镜像会 302
+
+国内默认源对 `Packages.gz` 返回 302，`opkg` 不跟随，表现为 `opkg update` 一路 404 或列表为空。换官方源（以 21.02.4 / aarch64_cortex-a53 为例），base / luci / packages / routing / telephony 五个都要换，另加内核相关包的 target 源 `targets/mediatek/filogic/packages`。`luci-app-openclash` 依赖 `ruby` / `ruby-yaml`，缺了先补 ruby 再装 LuCI 应用。
+
+### 2. 内核要手动放
+
+opkg 装完只有壳，没有 mihomo 内核：
+
+```sh
+wget -O /tmp/clash.tar.gz https://github.com/vernesong/OpenClash/raw/core/master/meta/clash-linux-arm64.tar.gz
+tar -xzf /tmp/clash.tar.gz -C /tmp && mv /tmp/clash /etc/openclash/core/clash_meta
+chmod +x /etc/openclash/core/clash_meta && /etc/openclash/core/clash_meta -v
+```
+
+### 3. Tailscale 用官方包
+
+opkg 源里的 tailscale（1.24.x）太旧，`--advertise-exit-node` 等参数与新版控制台不匹配。换官方静态包，**保留 opkg 装的 init 脚本**：
+
+```sh
+wget -O /tmp/ts.tgz https://pkgs.tailscale.com/stable/tailscale_latest_arm64.tgz
+tar -xzf /tmp/ts.tgz -C /tmp && cp /tmp/tailscale_*/tailscale* /usr/sbin/
+/etc/init.d/tailscale restart && tailscale version
+```
+
+空间紧张（16MB flash）时先删 `/usr/share/openclash/ui/zashboard`，不影响分流。
+
+### 4. 部署后的最小验收
+
+```sh
+/etc/openclash/core/clash_meta -t -f /etc/openclash/config/<name>.yaml   # 退出码 0
+ip link show utun || ip link show Meta                                    # TUN 在
+curl -s https://ipinfo.io/ip                                              # 等于住宅 IP
+tailscale status | head -3                                                # 已入网
+```
+
+## 排障：节点全部超时（context deadline exceeded）
+
+先分清是「节点坏了」还是「DNS 把节点解析坏了」：
+
+```sh
+netstat -tn | grep :<节点端口>      # 看内核实际连的对端
+```
+
+- 对端是 `198.18.x.x` → fake-ip 劫持，按 E 节把 `proxy-server-nameserver` 改成 DoH，重启 OpenClash
+- 对端是真实公网 IP，但仍超时 → 线路、账号或并发限制，继续往下查
+
+**停 OpenClash 对照**：`/etc/init.d/openclash stop` 后直接 `curl -x` 走线路，能通说明是 OpenClash 侧（DNS / 规则 / 防火墙），不能通说明是线路或上游。查完 `start` 回来。
+
+**服务商并发与 CGNAT**：多数住宅线路限 2 台设备同时在线，第三台会把前一台挤掉，表现为「刚才还好好的，突然全红」。这类线路常在 CGNAT 后面，出口 IP 可能隔几天变一次，属服务商侧行为；发现 IP 变了，重跑体检并更新 `EXPECT_IP`。
+
+**`curl https://claude.ai/` 返回 403 不代表 IP 有问题**：Claude 会直接拒绝 curl 的 UA。判断出口看这个：
+
+```sh
+curl -s https://claude.ai/cdn-cgi/trace | grep -E 'ip=|loc='
+```
+
+返回 `loc=US` 且 `ip=` 是住宅 IP 就正常。
+
+## 排障：改了不生效（自定义脚本被旧配置写回）
+
+`custom/` 目录会被「更新配置」和每次启动反复执行，残留的早期调试规则会造成**改了 N 遍还是老样子**：
+
+```sh
+grep -rn "redirect\|iptables\|nft\|dnsmasq" /etc/openclash/custom/
+```
+
+重点审计四个文件：`openclash_custom_rules.list`、`openclash_custom_rules_2.list`、`openclash_custom_overwrite.sh`、`openclash_custom_firewall_rules.sh`。典型症状是某台设备被一条早该删除的 `REDIRECT` 指向已关闭的端口，表现为「只有这台设备没网」。原则：**每条自定义 iptables/nft 规则都要说得清对应哪个需求，说不出来的删掉**。
+
+## 排障：测试结果可信吗（双重上游）
+
+路由器挂在另一台已开代理的路由器后面时，链路是：被测设备 → 本机 OpenClash → 上游代理 → 住宅线路 → 出口 IP。结论分三层看：
+
+- **「Claude 看到什么」可信。** 决定出口的是最后一跳住宅线路，上游多一跳不改变这个 IP，`claude.ai/cdn-cgi/trace` 的 `ip=` 依然有效。
+- **「快不快、稳不稳」不可信。** 延迟、丢包、TLS 握手都被上游污染，测出来只能当下限。
+- **「有没有泄漏」要小心。** 上游若自己劫走 DNS / UDP，本机测出的「不泄漏」可能只是上游替你兜住了；换到干净网络必须重测。
+
+所以换环境后（尤其是把设备寄给异地用户之后）**必须在新网络里重跑一次体检**，不要在旧环境结果上交差。
 
 ## 排障：HTTPS 握手慢 / 上传卡住（PPPoE MTU 黑洞）
 

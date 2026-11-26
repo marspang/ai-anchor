@@ -3,7 +3,7 @@
 <h3 align="center">让 Claude 只认得一条路<br>不管你在家、在公司还是在高铁上，它看到的永远是同一个住宅 IP</h3>
 
 <p align="center">
-<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.0.1-f1c40f?style=for-the-badge" alt="版本"></a>
+<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.1.0-f1c40f?style=for-the-badge" alt="版本"></a>
 <a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E5%BD%A2%E5%BC%8F-Agent%20Skill-2f81f7?style=for-the-badge" alt="形式"></a>
 <img src="https://img.shields.io/badge/%E5%86%85%E6%A0%B8-OpenClash%20%C2%B7%20mihomo-fe7d37?style=for-the-badge" alt="内核">
 <img src="https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-%E9%98%B2%E6%AD%A2%E5%9B%A0%E7%BD%91%E7%BB%9C%E9%97%AE%E9%A2%98%E5%AF%BC%E8%87%B4%E7%9A%84%E5%B0%81%E5%8F%B7-e35d6a?style=for-the-badge" alt="目标">
@@ -21,7 +21,7 @@
 
 - [它到底在钉什么](#它到底在钉什么) · [支持的设备与实测情况](#支持的设备与实测情况)
 - [快速开始](#快速开始) · [主路由还是旁路由](#主路由还是旁路由) · [两种线路怎么接](#两种线路怎么接)
-- [三层防封组合](#三层防封组合) · [加固三件套](#加固三件套v200) · [它治不了什么](#它治不了什么)
+- [三层防封组合](#三层防封组合) · [加固三件套](#加固三件套v200) · [v2.1.0 更新](#v210异地借道与新设备部署) · [它治不了什么](#它治不了什么)
 - [出口守护脚本](#出口守护脚本) · [本机风险体检](#本机风险体检)
 - [给最终用户的使用说明](#给最终用户的使用说明)
 - [人不在家怎么办](#人不在家怎么办多地点)
@@ -76,7 +76,7 @@ curl -s --max-time 10 https://chatgpt.com/cdn-cgi/trace | grep ip=
 
 | 平台 | 部署路线 | 相关文件 | 实测状态 |
 | --- | --- | --- | --- |
-| **软路由**（OpenWrt / ImmortalWrt / iStoreOS / LibWrt） | OpenClash + mihomo，`custom/` 覆盖注入 | `SKILL.md` | ✅ **公司路由器实机改过配置**（custom 注入、`clash -t` 预校验、规则命中均验证）；住宅线路待换 |
+| **软路由**（OpenWrt / ImmortalWrt / iStoreOS / LibWrt） | OpenClash + mihomo，`custom/` 覆盖注入 | `SKILL.md` | ✅ **实机验证**：iStoreOS 21.02.4 / GL-MT3000 完整部署（换源、手放内核、Tailscale 出口节点、住宅线路出口、`clash -t` 预校验均跑通）；公司路由器 custom 注入与规则命中已验证 |
 | **Windows / macOS + Clash Verge Rev（mihomo 内核）** | 手工改配置：单成员代理组、规则顺序、DNS 照搬 | —— | ⚪ 配置模型通用，未逐版本实测 |
 | **Mac（Apple 芯片）+ Shadowrocket** | 导入 Clash 配置，代理组与规则大体通用 | —— | ⚪ 可当桌面客户端用，配置能套；TUN / DNS 能力与 mihomo 不完全对等，未实测 |
 | **macOS** | launchd 常驻出口守护 | `scripts/claude-guard.sh` | ✅ **本机完整闭环验证**（正常 → 异常触发 → 持续拦截 → 恢复 RECOVER） |
@@ -219,6 +219,18 @@ curl -s "http://ip-api.com/json/出口IP?fields=country,city,isp,as,proxy,hostin
 <p align="center">
 <img src="docs/proof-ip-check.png" alt="ip.net.coffee/claude 实测：信任分 100，DNS 与 WebRTC 均未泄露" width="720">
 </p>
+
+---
+
+## v2.1.0：异地借道与新设备部署
+
+这一版补的是「配完之后怎么真的用起来」，全部来自实机排障，不是推演：
+
+- **节点全红先查 DNS**：`proxy-server-nameserver` 必须写 DoH。OpenClash 的 Dnsmasq 重定向会把内核自己的 UDP 53 也劫持，节点域名被解析成 `198.18.x.x`，结果是全部节点 `context deadline exceeded`，但路由器本身能上网。用 `netstat -tn | grep :<节点端口>` 一眼看出是不是假 IP。
+- **Tailscale 出口节点完整流程**：路由器 `--advertise-exit-node` → 控制台 Edit route settings 批准 → 建 `tailscale` 防火墙 zone（`masq=1`）→ 客户端 `--exit-node`。少任何一步都是「看着连上了，出口没变」。详见 [人不在家怎么办](#人不在家怎么办多地点)。
+- **新设备部署三坑**：国内镜像对 `Packages.gz` 返 302 导致 opkg 全空；OpenClash 装完没有 mihomo 内核要手动放；opkg 的 tailscale 1.24 太旧，换官方包但保留 init 脚本。
+- **测试可信度分三层**：出口 IP 可信（最后一跳决定），速度不可信（上游污染），泄漏结论要换干净网络复测。
+- 另补：`router_self_proxy=0` 必查、SQM 只整形上传、`curl claude.ai` 返回 403 属正常、`custom/` 里残留规则会把旧重定向写回。
 
 ---
 
@@ -417,8 +429,16 @@ curl -s --max-time 8 https://claude.ai/cdn-cgi/trace | grep ip=
 
 ```bash
 tailscale up --advertise-exit-node --advertise-routes=192.168.100.0/24
-# 然后在 Tailscale 后台该机器的 ... 菜单里 Approve 一次
 ```
+
+然后在 Tailscale 后台做两件事，缺一步客户端就选不到它：
+
+1. Machines → 该机器 → `...` → **Edit route settings** → 勾选 **Use as exit node** → Save。未批准时 `tailscale status` 显示 `ExitNodeOption=false`，客户端加 `--exit-node=` 会直接报错。
+2. 同一页面打开 **Disable key expiry**。否则 180 天后设备自动下线，人不在现场只能干瞪眼。
+
+OpenWrt 上还要给 `tailscale0` 单独建一个防火墙 zone（`input` / `forward` / `output` 全 `ACCEPT`，`masq=1`，forwarding 补 `tailscale→wan` / `tailscale→lan` / `lan→tailscale`）。`masq=1` 是兜底：出口节点收到的是 `100.x` 源地址，不做 SNAT 出不去。另外 `100.64.0.0/10` 必须直连，不能被 OpenClash 抓进 TUN。
+
+设备是给朋友用的，用 **Users → Invite** 或 **Share** 授权，让对方用自己的账号登录，不要把主账号密码交出去。
 
 使用侧（笔记本）：
 

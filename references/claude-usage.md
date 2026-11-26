@@ -62,6 +62,9 @@ curl -s --max-time 8 https://claude.ai/cdn-cgi/trace | grep ip=
 
 - **不要一边用一个出口**。同一账号短时间内从两个 IP 出现，在风控眼里等于账号被共用。
 - 首选做法：笔记本回家里的网络（Tailscale exit node），两处共用同一个住宅 IP，出口永远不变。
+  - 路由器上要先 `tailscale up --advertise-exit-node`，并在 Tailscale 后台 Edit route settings 里勾选 Use as exit node，否则客户端选不到。
+  - 后台同时把该机器的 key expiry 关掉，避免设备到期自动下线。
+  - 到了外地先开 Tailscale 选出口节点，再 `curl https://ipinfo.io/ip` 确认是住宅 IP，最后才开 Claude。
 - 非要在外面直接用：先确认出口是锚定 IP 再打开 Claude；公共 WiFi 认证期间不要开；不要用手机热点直接登录；连续在外超过几天宁可不用。
 
 完整说明见仓库 README 的「人不在家怎么办」一节。
