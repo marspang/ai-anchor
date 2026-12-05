@@ -176,6 +176,39 @@ scripts/claude-timezone-sync.sh --check    # 不一致返回 1
 - 浏览器语言仍需人工：Safari「首选语言」把 `English` 放第一位；Chrome 在 `chrome://settings/languages` 调整
 - 建议把 `--check` 接进出口守护的同一套 launchd / cron，出口变化后 5 分钟内自动同步
 
+## 国内直连跑满千兆（v2.1.1，TUN 主路由）
+
+TUN + fake-ip 下，国内域名虽然会被 `rule-set:oc-cn-domain` 还原成真实 IP，但只要 `auto-route` 的默认路由还在，**所有 IPv4 仍会先进 TUN**，再交给 mihomo 用户态转发。表现是：路由器自己测速 700–800 Mbps，内网设备的多线程国内下载只有 150–250 Mbps。
+
+补法是让国内 CIDR 在路由层直接绕过 TUN。前提是 OpenClash 已开启「绕过中国大陆 IP」（`openclash.config.china_ip_route=1`），这样 CN 域名才会返回真实 IP；剩下的一步只是把 CN 网段排除出 TUN 路由。
+
+在 `/etc/openclash/custom/openclash_custom_overwrite.sh` 末尾追加（改前先 `cp -a ... .bak.$(date +%Y%m%d)`）：
+
+```sh
+# 国内 IP 段排除出 TUN：局域网访问国内站点直接走 WAN
+ruby_edit "$CONFIG_FILE" "[\"tun\"][\"route-exclude-address\"]" \
+  "File.read('/etc/openclash/china_ip_route.ipset').scan(%r{(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}}).uniq"
+```
+
+重启 OpenClash 后校验（以 LAN 网段 192.168.100.0/24 为例）：
+
+```bash
+# 国内真实 IP：必须走 pppoe-wan / WAN，不能出现 utun
+ip route get 202.108.22.5 from 192.168.100.123 iif br-lan
+# 国外真实 IP 与 fake-ip：必须走 utun table 2022
+ip route get 142.250.66.78 from 192.168.100.123 iif br-lan
+ip route get 198.18.0.54  from 192.168.100.123 iif br-lan
+```
+
+实测参考（1000/40 Mbps PPPoE，清华镜像）：路由器本机 4 线程 802 Mbps；`netns` 模拟 LAN 有线客户端 8 线程 766 Mbps、单线程 379 Mbps；源站单线程上限约 400–440 Mbps。Wi‑Fi 客户端受空口竞争影响，数值会明显低于有线，不能拿来判断路由器是否还有瓶颈。
+
+注意：
+
+- 列表约 4200 条，重启时 TUN 建路由会多花几秒，属正常。
+- 只对「目的地址在 CN 清单里」的流量生效；CN 域名必须已经返回真实 IP（`dig +short 域名 @路由器` 不是 `198.18.x.x`）。
+- 用 Tailscale 出口节点时，`100.64.0.0/10` 必须保持直连，别被其他规则重新抓回 TUN。
+- 回滚：恢复 `.bak` 文件并重启 OpenClash，TUN 会重新接管全部 IPv4。
+
 ## 执行流程
 
 ### A. 先采集，不要直接改

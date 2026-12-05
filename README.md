@@ -3,7 +3,7 @@
 <h3 align="center">让 Claude 只认得一条路<br>不管你在家、在公司还是在高铁上，它看到的永远是同一个住宅 IP</h3>
 
 <p align="center">
-<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.1.0-f1c40f?style=for-the-badge" alt="版本"></a>
+<a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v2.1.1-f1c40f?style=for-the-badge" alt="版本"></a>
 <a href="https://github.com/marspang/ai-anchor"><img src="https://img.shields.io/badge/%E5%BD%A2%E5%BC%8F-Agent%20Skill-2f81f7?style=for-the-badge" alt="形式"></a>
 <img src="https://img.shields.io/badge/%E5%86%85%E6%A0%B8-OpenClash%20%C2%B7%20mihomo-fe7d37?style=for-the-badge" alt="内核">
 <img src="https://img.shields.io/badge/%E7%9B%AE%E6%A0%87-%E9%98%B2%E6%AD%A2%E5%9B%A0%E7%BD%91%E7%BB%9C%E9%97%AE%E9%A2%98%E5%AF%BC%E8%87%B4%E7%9A%84%E5%B0%81%E5%8F%B7-e35d6a?style=for-the-badge" alt="目标">
@@ -21,7 +21,7 @@
 
 - [它到底在钉什么](#它到底在钉什么) · [支持的设备与实测情况](#支持的设备与实测情况)
 - [快速开始](#快速开始) · [主路由还是旁路由](#主路由还是旁路由) · [两种线路怎么接](#两种线路怎么接)
-- [三层防封组合](#三层防封组合) · [加固三件套](#加固三件套v200) · [v2.1.0 更新](#v210异地借道与新设备部署) · [它治不了什么](#它治不了什么)
+- [三层防封组合](#三层防封组合) · [加固三件套](#加固三件套v200) · [v2.1.0 更新](#v210异地借道与新设备部署) · [v2.1.1 更新](#v211国内直连跑满千兆) · [它治不了什么](#它治不了什么)
 - [出口守护脚本](#出口守护脚本) · [本机风险体检](#本机风险体检)
 - [给最终用户的使用说明](#给最终用户的使用说明)
 - [人不在家怎么办](#人不在家怎么办多地点)
@@ -231,6 +231,17 @@ curl -s "http://ip-api.com/json/出口IP?fields=country,city,isp,as,proxy,hostin
 - **新设备部署三坑**：国内镜像对 `Packages.gz` 返 302 导致 opkg 全空；OpenClash 装完没有 mihomo 内核要手动放；opkg 的 tailscale 1.24 太旧，换官方包但保留 init 脚本。
 - **测试可信度分三层**：出口 IP 可信（最后一跳决定），速度不可信（上游污染），泄漏结论要换干净网络复测。
 - 另补：`router_self_proxy=0` 必查、SQM 只整形上传、`curl claude.ai` 返回 403 属正常、`custom/` 里残留规则会把旧重定向写回。
+
+---
+
+## v2.1.1：国内直连跑满千兆
+
+v2.1.0 解决了「配置对不对」，这一版补「国内为什么还是慢」：
+
+- **TUN 的默认路由会接管全部 IPv4**，CN 域名即使已经返回真实 IP，也仍要进 mihomo 用户态转发。内网设备多线程国内下载实测只有 150–250 Mbps，路由器自己测速却有 700–800 Mbps。
+- **补法**：把 `/etc/openclash/china_ip_route.ipset` 的 CN CIDR 写进 `tun.route-exclude-address`，国内目的地址在路由层直接回落 WAN，国外与 fake-ip 继续进 TUN。改动仍落在 `custom/openclash_custom_overwrite.sh`，订阅更新不覆盖。
+- **实测**：1000/40 Mbps PPPoE + 清华镜像，`netns` 模拟 LAN 有线客户端 8 线程 766 Mbps、单线程 379 Mbps；路由器本机 4 线程 802 Mbps；源站单线程上限约 400–440 Mbps，单线程测不出千兆属源站限制。
+- 细节、校验命令与回滚方式见 `SKILL.md` 的「国内直连跑满千兆」一节。
 
 ---
 
